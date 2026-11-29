@@ -14,6 +14,8 @@ import { FsTargetKey } from '@deepseek-ai/dsh-fs'
 import * as FsPolicy from '@deepseek-ai/dsh-fs-observation-policy'
 import { computeFileHash, getSessionSnapshotStore, InMemorySnapshotStore, Patch, type PatchSection } from '@hy-sde-org/dsh-hashline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import { computeHashlineSectionDiff } from '../src/hashline/diff.ts'
@@ -68,6 +70,8 @@ async function setup(config: ToolEdit.Config = {}) {
   roots.push(root)
   const ctx = new Context()
   contexts.push(ctx)
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(SessionStore)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(NativeToolExecutor)
@@ -232,11 +236,13 @@ describe('tool-edit (hashline) × fs-observation-policy', () => {
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     await ctx.plugin(FsPolicy)
     const fiber = await ctx.plugin(ToolEdit, config)
@@ -315,11 +321,13 @@ describe('tool-edit (hashline mode) × edit-result line provenance', () => {
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     const fiber = await ctx.plugin(ToolEdit, { enforceSeenLines: true })
     return { ctx, root, fiber, owner: agent(ctx, root) }
@@ -386,11 +394,13 @@ describe('tool-edit (hashline mode) × default seen-line enforcement', () => {
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     // No config — the flip under test is the DEFAULT.
     const fiber = await ctx.plugin(ToolEdit)
@@ -567,11 +577,13 @@ describe('tool-edit (hashline mode) × column-cut wide lines (upstream #15649)',
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     const fiber = await ctx.plugin(ToolEdit, { enforceSeenLines: true })
     return { ctx, root, fiber, owner: agent(ctx, root) }
@@ -720,11 +732,13 @@ describe('tool-edit (hashline mode) × carried read provenance', () => {
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     const fiber = await ctx.plugin(ToolEdit, { enforceSeenLines: true })
     return { ctx, root, fiber, owner: agent(ctx, root) }
@@ -838,11 +852,13 @@ describe('tool-edit (hashline mode) × carried seen lines across outside changes
     roots.push(root)
     const ctx = new Context()
     contexts.push(ctx)
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolExecutor)
     await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     const fiber = await ctx.plugin(ToolEdit, { enforceSeenLines: true })
     return { ctx, root, fiber, owner: agent(ctx, root) }
