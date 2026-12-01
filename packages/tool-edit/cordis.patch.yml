@@ -14,22 +14,20 @@
 #
 # What installing this patch DOES do on a stock release:
 #
-#   - `tool-str-replace-editor` — disables the standalone Anthropic-style
-#     `str_replace_editor` tool the official harness ships host-wide
-#     (`@deepseek-ai/dsh-tool-str-replace-editor`). Sessions keep
-#     `read`/`write`/`edit` from the deployment's `tool-fs`, and once you
-#     mount the preset row below the rich `edit` replaces the stock one. On
-#     harness builds that already dropped that package (the hy-sde fork), the
-#     row is absent and the loader only warns — which is fine.
+#   - Disabling `tool-str-replace-editor` is NO LONGER unconditional. The row
+#     only exists where a deployment actually mounts the standalone editor;
+#     where it does not (the hy-sde fork, or base bundles that never insert
+#     it), patching a nonexistent id makes the loader warn. Add the snippet
+#     below to your own patch when your deployment mounts it:
+#
+#       - id: tool-str-replace-editor
+#         disabled: true
 #
 #   - No rows are inserted. Every host-plane variant that provides the rich
 #     editor alone, or with its own `tool-fs`, collides on stock harnesses as
 #     described above, so the bundle stays out of the way and lets the
 #     per-session preset own the `edit` name.
 #
-# Re-enable the shipped editor later by patching `disabled: null`:
-#
-#   - id: tool-str-replace-editor
-#     disabled: null
-- id: tool-str-replace-editor
-  disabled: true
+# The file must stay a top-level YAML array (a comment-only document fails
+# boot in loadOverlayPatches), so it ends with an explicit empty list:
+[]

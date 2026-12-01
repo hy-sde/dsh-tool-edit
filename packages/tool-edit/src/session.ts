@@ -73,6 +73,12 @@ export interface EditSession {
     fuzzyThreshold: number
     enforceSeenLines: boolean
   }
+  /**
+   * Per-call escalation grant (issue #1 F6): when the tool resolved
+   * `sandbox_permissions` through user approval, that one-shot wider policy
+   * rides here and wins over the standing policy for this call's writes.
+   */
+  sandboxPolicyOverride?: SandboxExecutionPolicy
   writethrough: WritethroughCallback
   reader: FileReader
   writer: FileWriter
@@ -120,8 +126,27 @@ export function createEditSession(args: CreateEditSessionArgs): EditSession {
     | SandboxPolicyService
     | undefined)
 
+  const session: EditSession = {
+    cwd,
+    sessionKey: exec.agent?.session,
+    enabledFeatures: {
+      lsp: provider !== undefined,
+      formatOnWrite: config.formatOnWrite && provider !== undefined,
+      diagnosticsOnEdit: config.diagnosticsOnEdit && provider !== undefined,
+      diagnosticsDeduplicate: config.diagnosticsDeduplicate,
+      fuzzyMatch: config.fuzzyMatch,
+      fuzzyThreshold: config.fuzzyThreshold,
+      enforceSeenLines: config.enforceSeenLines,
+    },
+    writethrough: createWritethrough({ provider, config }),
+    reader: undefined as never,
+    writer: undefined as never,
+  }
+
   const resolveSandbox = (): SandboxExecutionPolicy | undefined =>
-    sandboxPolicy?.resolve({
+    // Issue #1 F6: a per-call escalation grant (sandbox_permissions resolved
+    // through user approval) wins over the standing policy for this call.
+    session.sandboxPolicyOverride ?? sandboxPolicy?.resolve({
       ...(exec.agent === undefined ? {} : { session: exec.agent.session }),
     })
 
@@ -190,18 +215,7 @@ export function createEditSession(args: CreateEditSessionArgs): EditSession {
   }
 
   return {
-    cwd,
-    sessionKey: exec.agent?.session,
-    enabledFeatures: {
-      lsp: provider !== undefined,
-      formatOnWrite: config.formatOnWrite && provider !== undefined,
-      diagnosticsOnEdit: config.diagnosticsOnEdit && provider !== undefined,
-      diagnosticsDeduplicate: config.diagnosticsDeduplicate,
-      fuzzyMatch: config.fuzzyMatch,
-      fuzzyThreshold: config.fuzzyThreshold,
-      enforceSeenLines: config.enforceSeenLines,
-    },
-    writethrough: createWritethrough({ provider, config }),
+    ...session,
     reader,
     writer,
   }

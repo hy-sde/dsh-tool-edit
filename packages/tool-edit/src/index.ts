@@ -14,9 +14,18 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { FileSystem } from '@deepseek-ai/dsh-fs'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import { FsError } from '@deepseek-ai/dsh-fs'
+import {
+  ESCALATION_TARGETS,
+  approveEscalation,
+  sandboxPermissionsDescription,
+  validateEscalationArgs,
+  type SandboxExecutionPolicy,
+} from '@deepseek-ai/dsh-sandbox'
 import type { ToolCallView, ToolResultView } from '@deepseek-ai/dsh-tools'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-user-approval'
 import {
   APPLY_PATCH_SCHEMA_DESCRIPTIONS,
   EDIT_TOOL_DESCRIPTION,
@@ -174,8 +183,9 @@ function presentResult(_args: Record<string, unknown>, result: unknown, _resolve
 
 /** Minimal per-call execution context threaded into the session factory. */
 interface ToolRunExec {
+  callId: string
   signal?: AbortSignal
-  agent?: { session?: { cwd?: string } }
+  agent?: unknown
   /** The plugin-scoped embedded LSP provider installed at mount time. */
   provider?: EditLspProvider
 }
@@ -187,7 +197,86 @@ function toolExecFor(ctx: Context): ToolRunExec {
 
 function buildSession(ctx: Context, resolved: ResolvedConfig, exec: ToolRunExec): EditSession {
   const fs = ctx.fs as FileSystem
-  return createEditSession({ ctx, fs, provider: exec.provider, config: resolved, exec: exec as never })
+  const ctxFor = ctx as unknown as Record<string, unknown>
+  const session = createEditSession({ ctx, fs, provider: exec.provider, config: resolved, exec: exec as never })
+  // Issue #1 F6: the per-call escalation grant resolved up front in execute()
+  // rides via this stash key and wins over the standing policy inside the
+  // session's resolveSandbox.
+  const sandboxPolicyOverride = ctxFor['__toolEditSandbox'] as SandboxExecutionPolicy | undefined
+  return sandboxPolicyOverride === undefined ? session : { ...session, sandboxPolicyOverride }
+}
+
+/** The escalation schema fields (issue #1 F6), or {} when not advertised. */
+function escalationSchemaFields(escalationModes: readonly string[]): Record<string, { type: 'string'; description: string; enum?: readonly string[] }> {
+  if (escalationModes.length === 0) return {}
+  return {
+    sandbox_permissions: {
+      type: 'string',
+      description: sandboxPermissionsDescription('operation'),
+      enum: [...escalationModes],
+    },
+    justification: {
+      type: 'string',
+      description:
+        'Required with sandbox_permissions: one sentence for the user explaining why this exact file operation needs the wider access. Use the language of the user’s current request.',
+    },
+  }
+}
+
+/**
+ * The per-call sandbox resolution for the `edit` tool (issue #1 F6), mirroring
+ * tool-fs/tool-bash: standing policy from the policy service, escalation args
+ * resolved through user approval into a one-shot wider policy.
+ * @returns undefined when no confining sandbox is composed (bare fs).
+ */
+async function resolveEditSandboxPolicy(
+  ctx: Context,
+  args: Record<string, unknown>,
+  exec: ToolRunExec,
+): Promise<SandboxExecutionPolicy | undefined> {
+  const defaultMode = ctx.fs.sandboxMode
+  if (defaultMode === undefined) {
+    if (args.sandbox_permissions !== undefined || args.justification !== undefined) {
+      throw new ToolArgsError([
+        'sandbox_permissions and justification are not available in this composition (no sandboxing filesystem to escalate)',
+      ])
+    }
+    return undefined
+  }
+  const sandboxPolicy = ctx.get('sandboxPolicy') as
+    | { resolve(request?: { session?: unknown }): SandboxExecutionPolicy }
+    | undefined
+  const standingPolicy = sandboxPolicy?.resolve({
+    ...(exec.agent === undefined ? {} : { session: exec.agent as never }),
+  })
+  if (args.sandbox_permissions === undefined && args.justification === undefined) {
+    return standingPolicy
+  }
+  const requestedMode = args.sandbox_permissions
+  if (typeof requestedMode !== 'string' || typeof args.justification !== 'string') {
+    // Missing either field: validateEscalationArgs owns the pairing message.
+    validateEscalationArgs(
+      requestedMode === undefined ? undefined : String(requestedMode),
+      typeof args.justification === 'string' ? args.justification : undefined,
+    )
+    return standingPolicy
+  }
+  const approvedMode = await approveEscalation(
+    {
+      requestedMode,
+      justification: args.justification,
+      effectiveMode: standingPolicy?.mode ?? defaultMode,
+      subject: 'operation',
+    },
+    {
+      approver: ctx.get('approval'),
+      agent: exec.agent as never,
+      callId: exec.callId as ToolCallId,
+      toolName: 'edit',
+      ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+    },
+  )
+  return { ...(standingPolicy as SandboxExecutionPolicy), mode: approvedMode }
 }
 
 /** Execute the replace mode (mode 'replace'). */
@@ -329,6 +418,75 @@ export function isStaleVersionError(error: unknown): boolean {
 }
 
 /**
+ * The mode-aware system-prompt guidance (issue #2-2): each fixed mode gets
+ * only the read/anchor rules and argument shape it actually accepts, instead
+ * of the hashline-oriented text advertising `[path#tag]` to replace-mode
+ * callers that never use it.
+ */
+export function promptSectionText(config: ResolvedConfig): string {
+  if (config.mode === 'replace') {
+    return 'Use the edit tool for targeted changes to existing UTF-8 text files. ' +
+      'Mode is fixed to literal replacement: read the target file first (the read tool returns ' +
+      'line-numbered content), then call edit with path/old_string/new_string — use the smallest ' +
+      'old_string that uniquely identifies the change, and replace_all for renames across the file. ' +
+      'The tool verifies old_string against current content and applies atomically; its own reads ' +
+      'satisfy the fs-observation-policy guard in this session.'
+  }
+  if (config.mode === 'patch' || config.mode === 'apply_patch') {
+    return 'Use the edit tool for targeted changes to existing UTF-8 text files. ' +
+      'Mode is fixed to diff-hunk patches: read the target file first, then call edit with the ' +
+      'patch payload for that mode (edits for patch, input envelope for apply_patch); use enough ' +
+      'context lines to anchor uniquely, never line numbers. ' +
+      'The tool verifies hunks against current content and applies atomically; its own reads ' +
+      'satisfy the fs-observation-policy guard in this session.'
+  }
+  return 'Use the edit tool for targeted changes to existing UTF-8 text files. ' +
+    'Read the file first to get its [path#tag] header and line numbers for hashline anchors; ' +
+    'the tool verifies anchors against that tagged content, applies atomically, and its own reads ' +
+    'satisfy the fs-observation-policy guard in this session. ' +
+    'The tool runs in a fixed mode (see its description); call it with the argument shape for that mode.'
+}
+
+/**
+ * The mode-matched argument schema (issue #2-2): expose only the fields the
+ * configured mode consumes. 'auto' keeps the union of all four shapes.
+ */
+export function parametersForMode(config: ResolvedConfig): Record<string, { type: 'string' | 'boolean' | 'array'; description: string }> {
+  if (config.mode === 'replace') {
+    return {
+      path: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.path },
+      file_path: { type: 'string', description: 'Alias for `path`; prefer `path`.' },
+      filePath: { type: 'string', description: 'Alias for `path`; prefer `path`.' },
+      old_string: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.old_string },
+      new_string: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.new_string },
+      replace_all: { type: 'boolean', description: REPLACE_SCHEMA_DESCRIPTIONS.replace_all },
+    }
+  }
+  if (config.mode === 'patch') {
+    return {
+      path: { type: 'string', description: PATCH_SCHEMA_DESCRIPTIONS.path },
+      edits: { type: 'array', description: PATCH_SCHEMA_DESCRIPTIONS.edits },
+    }
+  }
+  if (config.mode === 'apply_patch') {
+    return { input: { type: 'string', description: APPLY_PATCH_SCHEMA_DESCRIPTIONS.input } }
+  }
+  if (config.mode === 'hashline') {
+    return { input: { type: 'string', description: HASHLINE_SCHEMA_DESCRIPTIONS.input } }
+  }
+  return {
+    path: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.path },
+    file_path: { type: 'string', description: 'Alias for `path`; prefer `path`.' },
+    filePath: { type: 'string', description: 'Alias for `path`; prefer `path`.' },
+    old_string: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.old_string },
+    new_string: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.new_string },
+    replace_all: { type: 'boolean', description: REPLACE_SCHEMA_DESCRIPTIONS.replace_all },
+    edits: { type: 'array', description: PATCH_SCHEMA_DESCRIPTIONS.edits },
+    input: { type: 'string', description: `${APPLY_PATCH_SCHEMA_DESCRIPTIONS.input}. ${HASHLINE_SCHEMA_DESCRIPTIONS.input}` },
+  }
+}
+
+/**
  * Register the `edit` tool and its system-prompt guidance.
  * @param ctx - the plugin context; registrations are effects scoped to it.
  * @param config - resolved runtime configuration.
@@ -339,25 +497,17 @@ function registerEditTool(ctx: Context, config: ResolvedConfig, provider: EditLs
   ctx.systemPrompt.section({
     name: 'tool:edit',
     order: 102,
-    text: 'Use the edit tool for targeted changes to existing UTF-8 text files. ' +
-      'Read the file first to get its [path#tag] header and line numbers for hashline anchors; ' +
-      'the tool verifies anchors against that tagged content, applies atomically, and its own reads ' +
-      'satisfy the fs-observation-policy guard in this session. ' +
-      'The tool runs in a fixed mode (see its description); call it with the argument shape for that mode.',
+    text: promptSectionText(config),
   })
 
   ctx.tools.register(defineTool({
     name: 'edit',
     description,
     parameters: {
-      path: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.path },
-      file_path: { type: 'string', description: 'Alias for `path`; prefer `path`.' },
-      filePath: { type: 'string', description: 'Alias for `path`; prefer `path`.' },
-      old_string: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.old_string },
-      new_string: { type: 'string', description: REPLACE_SCHEMA_DESCRIPTIONS.new_string },
-      replace_all: { type: 'boolean', description: REPLACE_SCHEMA_DESCRIPTIONS.replace_all },
-      edits: { type: 'array', description: PATCH_SCHEMA_DESCRIPTIONS.edits },
-      input: { type: 'string', description: `${APPLY_PATCH_SCHEMA_DESCRIPTIONS.input}. ${HASHLINE_SCHEMA_DESCRIPTIONS.input}` },
+      ...parametersForMode(config),
+      // Issue #1 F6: advertise the escalation surface only when a confining
+      // sandbox is composed (parity with tool-fs/tool-bash).
+      ...escalationSchemaFields(ctx.fs.sandboxMode === undefined ? [] : ESCALATION_TARGETS),
     },
     output: {
       schema: { type: 'string' },
@@ -381,15 +531,23 @@ function registerEditTool(ctx: Context, config: ResolvedConfig, provider: EditLs
     async execute(args, exec) {
       const resolved = resolveConfig(config)
       const ctxFor = ctx as unknown as Record<string, unknown>
-      ctxFor['__toolEditExec'] = {
+      const toolExec: ToolRunExec = {
+        callId: exec.callId,
         signal: exec.signal,
-        ...exec.agent === undefined ? {} : { agent: { session: exec.agent.session } },
+        ...exec.agent === undefined ? {} : { agent: exec.agent },
         ...provider === undefined ? {} : { provider },
       }
+      ctxFor['__toolEditExec'] = toolExec
       try {
+        // Escalation is resolved up front (issue #1 F6): the approval ask must
+        // happen before any edit runs, and the granted policy scopes to this
+        // call only via the session's sandboxPolicyOverride.
+        const sandboxPolicy = await resolveEditSandboxPolicy(ctx, args as Record<string, unknown>, toolExec)
         const mode = dispatchMode(resolved, args as Record<string, unknown>)
         const record = args as Record<string, unknown>
         const run = (): Promise<string> => {
+          // buildSession inside each runner picks up sandboxPolicyOverride via ctx['__toolEditSandbox'].
+          ctxFor['__toolEditSandbox'] = sandboxPolicy
           switch (mode) {
             case 'replace':
               return runReplace(ctx, resolved, record)
@@ -433,6 +591,7 @@ function registerEditTool(ctx: Context, config: ResolvedConfig, provider: EditLs
         throw error
       } finally {
         ctxFor['__toolEditExec'] = undefined
+        ctxFor['__toolEditSandbox'] = undefined
       }
     },
     presentCall: args => presentCall(args as Record<string, unknown>, resolveConfig(config)),

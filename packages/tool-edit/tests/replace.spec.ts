@@ -90,7 +90,7 @@ async function setup(
 }
 
 describe('tool-edit (replace mode)', () => {
-  it('registers the edit tool with the four-mode schema and diff/generic calls', async () => {
+  it('registers the edit tool with the mode-matched schema and diff/generic calls', async () => {
     const { ctx, fiber } = await setup({ description: 'custom edit description' })
     expect(ctx.tools.schemas().map(item => item.name)).toEqual(['edit'])
     const schema = ctx.tools.schemas()[0]
@@ -98,11 +98,13 @@ describe('tool-edit (replace mode)', () => {
     const properties = (schema?.parameters as {
       properties: Record<string, { type?: string }>
     }).properties
-    expect(properties.path?.type).toBe('string')
-    expect(properties.old_string?.type).toBe('string')
-    expect(properties.new_string?.type).toBe('string')
-    expect(properties.replace_all?.type).toBe('boolean')
-    expect(properties.edits?.type).toBe('array')
+    // Issue #2-2: the default (hashline) mode exposes only the input payload,
+    // not the full all-modes argument surface.
+    expect(properties.path?.type).toBeUndefined()
+    expect(properties.old_string?.type).toBeUndefined()
+    expect(properties.new_string?.type).toBeUndefined()
+    expect(properties.replace_all?.type).toBeUndefined()
+    expect(properties.edits?.type).toBeUndefined()
     expect(properties.input?.type).toBe('string')
 
     // Replace call → diff card from the literal old/new strings.
@@ -142,6 +144,22 @@ describe('tool-edit (replace mode)', () => {
     await fiber.dispose()
     expect(ctx.tools.schemas()).toEqual([])
     expect(ctx.tools.get('edit')).toBeUndefined()
+  })
+
+  it('exposes the replace-mode argument surface only in replace mode', async () => {
+    const { ctx, fiber } = await setup({ mode: 'replace' })
+    const properties = ((ctx.tools.schemas()[0]?.parameters as {
+      properties: Record<string, { type?: string }>
+    }).properties)
+    expect(properties.path?.type).toBe('string')
+    expect(properties.file_path?.type).toBe('string')
+    expect(properties.filePath?.type).toBe('string')
+    expect(properties.old_string?.type).toBe('string')
+    expect(properties.new_string?.type).toBe('string')
+    expect(properties.replace_all?.type).toBe('boolean')
+    expect(properties.edits?.type).toBeUndefined()
+    expect(properties.input?.type).toBeUndefined()
+    await fiber.dispose()
   })
 
   it('replaces text end-to-end through ctx.fs', async () => {
@@ -186,7 +204,10 @@ describe('tool-edit (replace mode)', () => {
       new_string: 'const answer = c',
     })
     expect(result.isError).toBe(false)
-    expect(text(result)).toBe(`Successfully replaced text in ${sample}.`)
+    // Issue #1 F2: the success text now reports the fuzzy strategy and its
+    // confidence so the model sees a near-miss landing. Confidence can be 1
+    // when the anchor differs only in whitespace.
+    expect(text(result)).toContain(`Successfully replaced text in ${sample} (fuzzy, 1).`)
     expect(await readFile(sample, 'utf8')).toBe('const answer = c\n')
   })
 

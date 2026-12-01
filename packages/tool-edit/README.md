@@ -7,7 +7,8 @@ dsh plugin --profile web add @hy-sde-org/dsh-tool-edit
 ```
 
 > **Official harness releases (rc.8+):** installing the bundle disables the
-> shipped `str_replace_editor` tool, and the rich editor replaces the stock
+> shipped `str_replace_editor` tool when the deployment mounts it, and the
+> rich editor replaces the stock
 > `edit` by agent-scope shadowing. Mount the provided preset row — see the
 > [Replacing the built-in editor](https://github.com/hy-sde/dsh-tool-edit#replacing-the-built-in-editor-official-harness-rc8)
 > section and `examples/agent-preset/` in this package. Installing the bundle

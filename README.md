@@ -128,7 +128,7 @@ the released registry package.)
 ### Verify
 
 ```bash
-dsh web --dump-config   # the tool-str-replace-editor row is patched to disabled: true
+dsh web --dump-config   # the rich `edit` tool appears in the tool list
 ```
 
 ### Uninstall
@@ -145,9 +145,11 @@ The official harness ships TWO editing surfaces host-wide: the `tool-fs`
 `read`/`write`/`edit` suite and a dedicated Anthropic-style `str_replace_editor`
 tool. On stock releases this plugin replaces them like this:
 
-1. **Installing the bundle disables `str_replace_editor`** — the plugin's
-   `cordis.patch.yml` patches the shipped `tool-str-replace-editor` row to
-   `disabled: true` (re-enable later with `disabled: null`).
+1. **Installing the bundle disables `str_replace_editor` when it is mounted**
+   — the plugin's `cordis.patch.yml` disables the shipped
+   `tool-str-replace-editor` row (`disabled: true`; re-enable later with
+   `disabled: null`). Deployments that do not mount that tool need no disable;
+   add the snippet back from the patch file's comments if yours does.
 2. **The rich `edit` replaces the stock `edit` by agent scope shadowing** —
    harness scoped-tools semantics let a tool registered in the agent's own
    scope layer shadow a global tool of the same name. Mounting the plugin's
@@ -186,18 +188,19 @@ self-contained: a host-plane fs realm cannot own the `edit` name because the
 official `tool-fs` always registers `edit` (no `enableEdit` switch) — every
 variant collides at boot. What the patch does instead:
 
-- `tool-str-replace-editor` → `disabled: true` — retires the standalone
-  `str_replace_editor` tool the harness ships host-wide (matches the hy-sde
-  fork, which deleted the package outright).
+- `tool-str-replace-editor` → disabled when mounted — retires the standalone
+  `str_replace_editor` tool where the harness ships it host-wide. The row is
+  conditional on the deployment (hy-sde fork and base bundles that never
+  insert it must not disable a nonexistent id — see the patch file comments).
 - No rows inserted — the rich editor is mounted at the agent plane per the
   section above, where scoped shadowing makes it THE `edit` tool.
 
 The **hy-sde fork** already integrates the rich editor directly in its shipped
 presets (`code-edit`, `minimal`); there you keep mounting
 `@hy-sde-org/dsh-tool-edit` in a preset beside `tool-fs` with
-`enableEdit: false` (fork-only key), and the bundle patch above is a harmless
-no-op (the `str_replace_editor` row does not exist there — the loader warns and
-continues).
+`enableEdit: false` (fork-only key), and the bundle patch is a pure no-op (the
+`str_replace_editor` row is not mounted there, so nothing is disabled and no
+loader warning fires).
 
 Configure the tool by patching the `tool-edit` row in your preset by id:
 

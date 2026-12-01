@@ -12,7 +12,7 @@
 # `read`/`write` keep coming from the deployment's host `tool-fs` (the base
 # bundle), and the rich editor's scoped `edit` shadows the deployment's
 # stock global `edit`. The dedicated `str_replace_editor` tool is disabled by
-# the plugin's own `cordis.patch.yml` on install.
+# the plugin's `cordis.patch.yml` snippet where the deployment mounts it.
 #
 # Copy any other rows from the preset you normally use (bash, todo, ask-user,
 # skills, ...) next to these; only the filesystem editing rows are special.

@@ -36,6 +36,13 @@ export interface MatchOutcome {
   dominantFuzzy?: boolean
 }
 
+/**
+ * How a replacement's anchor was located, reported on success so a fuzzy
+ * landing is visible to the model (issue #1 F2) instead of reading identically
+ * to an exact match.
+ */
+export type ReplaceStrategy = 'exact' | 'fuzzy' | 'fuzzy-dominant'
+
 export type SequenceMatchStrategy =
   | 'exact'
   | 'trim-trailing'
@@ -90,11 +97,13 @@ export class EditMatchError extends Error {
         : `Could not find the exact text in ${path}. The old text must match exactly including all whitespace and newlines.`
     }
 
-    const similarity = Math.round(closest.confidence * 100)
+    // Two decimals so a 0.9964-similarity near-miss does not display as
+    // "100% similar ... below the 100% threshold" (issue #1 F4).
+    const similarity = Number((closest.confidence * 100).toFixed(2))
     const searchLines = searchText.split('\n')
     const actualLines = closest.actualText.split('\n')
     const { oldLine, newLine } = findFirstDifferentLine(searchLines, actualLines)
-    const thresholdPercent = Math.round(options.threshold * 100)
+    const thresholdPercent = Number((options.threshold * 100).toFixed(2))
 
     const hint = options.allowFuzzy
       ? options.fuzzyMatches && options.fuzzyMatches > 1
@@ -1131,10 +1140,16 @@ export async function executeReplace(options: ExecuteReplaceOptions): Promise<Re
   void outcome
 
   const diffResult = generateDiffString(normalizedContent, result.content, undefined, { path })
+  // Surface HOW the anchor was found (issue #1 F2): an exact match reports
+  // plainly; a fuzzy acceptance appends strategy + confidence so the model
+  // sees a near-miss landing instead of mistaking it for a literal match.
+  const strategySuffix = result.strategy === undefined || result.strategy === 'exact'
+    ? ''
+    : ` (${result.strategy}, ${Number(result.confidence?.toFixed(4) ?? 0)})`
   const resultText =
     result.count > 1
-      ? `Successfully replaced ${result.count} occurrences in ${path}.`
-      : `Successfully replaced text in ${path}.`
+      ? `Successfully replaced ${result.count} occurrences in ${path}${strategySuffix}.`
+      : `Successfully replaced text in ${path}${strategySuffix}.`
 
   return {
     text: resultText,

@@ -170,6 +170,28 @@ export function convertLeadingTabsToSpaces(text: string, spacesPerTab: number): 
     .join('\n')
 }
 
+/**
+ * Inverse of {@link convertLeadingTabsToSpaces} (issue #1 F5): rewrite leading
+ * pure-space runs (lengths that are whole multiples of `spacesPerTab`) into
+ * tabs, keeping any remainder spaces and the rest of the line untouched.
+ */
+export function convertLeadingSpacesToTabs(text: string, spacesPerTab: number): string {
+  if (spacesPerTab <= 0) return text
+  return text
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trimStart()
+      if (trimmed.length === 0) return line
+      const leading = getLeadingWhitespace(line)
+      if (!leading.includes(' ') || leading.includes('\t')) return line
+      const tabs = Math.floor(leading.length / spacesPerTab)
+      if (tabs === 0) return line
+      const remainder = leading.length % spacesPerTab
+      return '\t'.repeat(tabs) + ' '.repeat(remainder) + trimmed
+    })
+    .join('\n')
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Unicode Normalization
 // ═══════════════════════════════════════════════════════════════════════════
@@ -254,6 +276,32 @@ function maybeConvertTabIndentation(
   return convertLeadingTabsToSpaces(newText, actualProfile.unit)
 }
 
+function maybeConvertSpaceIndentation(
+  oldProfile: IndentProfile,
+  actualProfile: IndentProfile,
+  newProfile: IndentProfile,
+  newText: string,
+): string | undefined {
+  if (!actualProfile.tabOnly || !oldProfile.spaceOnly || !newProfile.spaceOnly || oldProfile.unit <= 0) {
+    return undefined
+  }
+
+  const lineCount = Math.min(oldProfile.lines.length, actualProfile.lines.length)
+  for (let i = 0; i < lineCount; i++) {
+    const oldLine = oldProfile.lines[i]
+    const actualLine = actualProfile.lines[i]
+    if (!isNonEmptyLine(oldLine ?? '') || !isNonEmptyLine(actualLine ?? '')) continue
+    const oldIndent = getLeadingWhitespace(oldLine ?? '')
+    if (oldIndent.length === 0) continue
+    const actualIndent = getLeadingWhitespace(actualLine ?? '')
+    if (actualIndent.length !== oldIndent.length * oldProfile.unit) {
+      return undefined
+    }
+  }
+
+  return convertLeadingSpacesToTabs(newText, oldProfile.unit)
+}
+
 function computeUniformIndentDelta(oldProfile: IndentProfile, actualProfile: IndentProfile): number | undefined {
   const lineCount = Math.min(oldProfile.lines.length, actualProfile.lines.length)
   const deltas: number[] = []
@@ -330,7 +378,13 @@ export function adjustIndentation(oldText: string, actualText: string, newText: 
   }
 
   if (oldProfile.char && actualProfile.char && oldProfile.char !== actualProfile.char) {
-    const converted = maybeConvertTabIndentation(oldProfile, actualProfile, newProfile, newText)
+    // Directional conversion (issue #1 F5): tabs→spaces when the agent wrote
+    // tabs over space-indented content, spaces→tabs when the agent wrote
+    // spaces over tab-indented content (the reverse of issue #799).
+    const converted =
+      actualProfile.char === ' '
+        ? maybeConvertTabIndentation(oldProfile, actualProfile, newProfile, newText)
+        : maybeConvertSpaceIndentation(oldProfile, actualProfile, newProfile, newText)
     if (converted !== undefined) {
       return converted
     }
