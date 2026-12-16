@@ -4,19 +4,19 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
-import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createInboxStub, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import * as FsPolicy from '@deepseek-ai/dsh-fs-observation-policy'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-registry-native'
 import * as ToolEdit from '../src/index.ts'
 import { errorKindOf } from '@hy-sde-org/dsh-hashline'
 import { applyCodexPatch, parseApplyPatch, parseApplyPatchStreaming } from '../src/apply-patch.ts'
@@ -32,10 +32,10 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
-function agent(ctx: Context, cwd: string): Agent {
+async function agent(ctx: Context, cwd: string): Promise<Agent> {
   const id = SessionId(`tool-edit-owner-${callNumber}`)
   const scope = ctx.plugin(() => {})
-  const session = Session.create(id, [], { version: 4, id, createdAt: 0, cwd, isSeeded: false })
+  const session = await createUnpublishedSession(ctx, { id, meta: { cwd } })
   const value: Agent = {
     id,
     options: {},
@@ -78,6 +78,7 @@ async function setup(
   contexts.push(ctx)
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(SessionStore)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
@@ -86,14 +87,14 @@ async function setup(
   await ctx.plugin(LocalFileSystem, { cwd: root })
   if (options.fsPolicy === true) await ctx.plugin(FsPolicy)
   const fiber = await ctx.plugin(ToolEdit, config)
-  return { ctx, root, fiber, owner: agent(ctx, root) }
+  return { ctx, root, fiber, owner: await agent(ctx, root) }
 }
 
 describe('tool-edit (replace mode)', () => {
   it('registers the edit tool with the mode-matched schema and diff/generic calls', async () => {
     const { ctx, fiber } = await setup({ description: 'custom edit description' })
-    expect(ctx.tools.schemas().map(item => item.name)).toEqual(['edit'])
-    const schema = ctx.tools.schemas()[0]
+    expect(ctx.tools.getAll().map(item => item.name)).toEqual(['edit'])
+    const schema = ctx.tools.getAll()[0]
     expect(schema?.description).toBe('custom edit description')
     const properties = (schema?.parameters as {
       properties: Record<string, { type?: string }>
@@ -142,13 +143,13 @@ describe('tool-edit (replace mode)', () => {
     })
 
     await fiber.dispose()
-    expect(ctx.tools.schemas()).toEqual([])
+    expect(ctx.tools.getAll()).toEqual([])
     expect(ctx.tools.get('edit')).toBeUndefined()
   })
 
   it('exposes the replace-mode argument surface only in replace mode', async () => {
     const { ctx, fiber } = await setup({ mode: 'replace' })
-    const properties = ((ctx.tools.schemas()[0]?.parameters as {
+    const properties = ((ctx.tools.getAll()[0]?.parameters as {
       properties: Record<string, { type?: string }>
     }).properties)
     expect(properties.path?.type).toBe('string')

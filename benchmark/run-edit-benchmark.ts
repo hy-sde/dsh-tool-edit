@@ -317,7 +317,7 @@ async function runTask(args: RunArgs, ctxAny: unknown, workdir: string, task: Be
     }
   }
 
-  const toolNames = ctx.tools.schemas(agent).map(schema => schema.name)
+  const toolNames = ctx.tools.getAll(agent).map(schema => schema.name)
   if (process.env.BENCH_DEBUG === '1') {
     process.stdout.write(`bench:   tools=${toolNames.join(',')}\n`)
   }
